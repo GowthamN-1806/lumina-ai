@@ -44,26 +44,44 @@ export interface StudyNotesRequestOptions {
   seed?: number;
 }
 
-export async function generateStudyNotes(learningGoal: string, options?: StudyNotesRequestOptions): Promise<StudyNotesResponse> {
+export async function generateStudyNotes(
+  learningGoal: string,
+  options?: StudyNotesRequestOptions,
+  signal?: AbortSignal
+): Promise<StudyNotesResponse> {
   const response = await axios.post<StudyNotesResponse>("/api/notes", { 
     learningGoal,
     ...options
   }, {
     headers: getHeaders(),
+    timeout: 60000,
+    signal,
   });
   return response.data;
 }
 
-export async function generateQuiz(learningGoal: string, skillLevel: string): Promise<QuizResponse> {
+export async function generateQuiz(
+  learningGoal: string,
+  skillLevel: string,
+  signal?: AbortSignal
+): Promise<QuizResponse> {
   const response = await axios.post<QuizResponse>("/api/quiz", { learningGoal, skillLevel }, {
     headers: getHeaders(),
+    timeout: 60000,
+    signal,
   });
   return response.data;
 }
 
-export async function generateInterviewPrep(learningGoal: string, skillLevel: string): Promise<InterviewResponse> {
+export async function generateInterviewPrep(
+  learningGoal: string,
+  skillLevel: string,
+  signal?: AbortSignal
+): Promise<InterviewResponse> {
   const response = await axios.post<InterviewResponse>("/api/interview", { learningGoal, skillLevel }, {
     headers: getHeaders(),
+    timeout: 60000,
+    signal,
   });
   return response.data;
 }

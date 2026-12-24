@@ -1,6 +1,11 @@
-import React, { useState } from "react";
-import { Menu, X, Sun, Moon, GraduationCap, LayoutDashboard, Compass as CompassIcon, Info } from "lucide-react";
+import React, { useState, useRef, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Menu, X, Sun, Moon, GraduationCap, LayoutDashboard, Compass as CompassIcon, Info,
+  LogIn, UserPlus, User, LogOut, ChevronDown
+} from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { useAuth } from "../context/AuthContext";
 
 interface NavbarProps {
   activeTab: string;
@@ -10,8 +15,43 @@ interface NavbarProps {
 }
 
 export default function Navbar({ activeTab, setActiveTab, darkMode, toggleDarkMode }: NavbarProps) {
+  const navigate = useNavigate();
+  const { user, profile, loading, signOut } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const displayName =
+    profile?.full_name ||
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    user?.email?.split("@")[0] ||
+    "Scholar";
+  const avatarUrl = profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || null;
+  const initials = displayName
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part: string) => part[0]?.toUpperCase())
+    .join("");
+
+  const handleSignOut = async () => {
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    await signOut();
+    navigate("/");
+  };
 
   const navItems = [
     { id: "home", label: "Home", icon: GraduationCap },
@@ -97,8 +137,94 @@ export default function Navbar({ activeTab, setActiveTab, darkMode, toggleDarkMo
           })}
         </nav>
 
-        {/* Right: Theme Toggle & Mobile Menu */}
-        <div className="flex items-center space-x-3">
+        {/* Right: Auth Controls, Theme Toggle & Mobile Menu */}
+        <div className="flex items-center space-x-2.5 sm:space-x-3 shrink-0">
+          {/* Desktop Auth Controls */}
+          <div className="hidden md:flex items-center space-x-2">
+            {loading ? (
+              <div className="h-10 w-24 rounded-2xl bg-[var(--surface-secondary)] border border-[var(--border)] animate-pulse" />
+            ) : user ? (
+              <div className="relative" ref={accountMenuRef}>
+                <button
+                  id="account-menu-btn"
+                  onClick={() => setAccountMenuOpen((prev) => !prev)}
+                  className="flex items-center space-x-2 pl-1.5 pr-3 py-1.5 rounded-2xl bg-[var(--surface-secondary)] border border-[var(--border)] hover:border-primary/40 transition-all cursor-pointer shadow-sm"
+                  aria-label="Account menu"
+                >
+                  {avatarUrl ? (
+                    <img
+                      src={avatarUrl}
+                      alt={displayName}
+                      className="h-8 w-8 rounded-xl object-cover border border-primary/30"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-primary to-secondary flex items-center justify-center text-white text-xs font-extrabold">
+                      {initials || "S"}
+                    </div>
+                  )}
+                  <span className="hidden lg:inline text-sm font-bold text-[var(--text-primary)] max-w-[120px] truncate">
+                    {displayName}
+                  </span>
+                  <ChevronDown className={`h-4 w-4 text-[var(--text-muted)] transition-transform ${accountMenuOpen ? "rotate-180" : ""}`} />
+                </button>
+
+                <AnimatePresence>
+                  {accountMenuOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                      transition={{ duration: 0.16 }}
+                      className="absolute right-0 mt-2.5 w-60 rounded-2xl bg-[var(--surface-secondary)] border border-[var(--border)] shadow-[var(--shadow-lg)] p-2 z-50 backdrop-blur-2xl"
+                    >
+                      <div className="px-3 py-2.5 border-b border-[var(--border)] mb-1">
+                        <p className="text-sm font-bold text-[var(--text-primary)] truncate">{displayName}</p>
+                        <p className="text-xs text-[var(--text-muted)] truncate">{user.email}</p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          navigate("/profile");
+                        }}
+                        className="w-full flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-[var(--text-primary)] hover:bg-primary/10 hover:text-primary transition-colors cursor-pointer"
+                      >
+                        <User className="h-4 w-4" />
+                        <span>My Profile</span>
+                      </button>
+                      <button
+                        onClick={handleSignOut}
+                        className="w-full flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        <span>Sign Out</span>
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            ) : (
+              <>
+                <button
+                  id="nav-signin-btn"
+                  onClick={() => navigate("/login")}
+                  className="flex items-center space-x-2 px-4.5 lg:px-5 py-2.5 lg:py-3 rounded-xl text-sm lg:text-[15px] font-bold text-[var(--text-primary)] bg-[var(--surface-secondary)] border border-[var(--border)] hover:border-primary/50 hover:bg-primary/5 hover:text-primary transition-all cursor-pointer shadow-sm"
+                >
+                  <LogIn className="h-4.5 w-4.5" />
+                  <span>Sign In</span>
+                </button>
+                <button
+                  id="nav-signup-btn"
+                  onClick={() => navigate("/signup")}
+                  className="hidden lg:flex items-center space-x-2 px-5 py-2.5 lg:py-3 btn-premium-primary text-sm lg:text-[15px] font-bold shadow-md shadow-primary/25"
+                >
+                  <UserPlus className="h-4.5 w-4.5" />
+                  <span>Sign Up</span>
+                </button>
+              </>
+            )}
+          </div>
+
           {/* Theme Toggle Button */}
           <button
             id="theme-toggle-desktop"
@@ -159,6 +285,71 @@ export default function Navbar({ activeTab, setActiveTab, darkMode, toggleDarkMo
                   </button>
                 );
               })}
+
+              <div className="pt-3 mt-2 border-t border-[var(--border)] space-y-2">
+                {user ? (
+                  <>
+                    <div className="px-4 py-2 flex items-center space-x-3">
+                      {avatarUrl ? (
+                        <img
+                          src={avatarUrl}
+                          alt={displayName}
+                          className="h-9 w-9 rounded-xl object-cover border border-primary/30"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-primary to-secondary flex items-center justify-center text-white text-xs font-extrabold">
+                          {initials || "S"}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[var(--text-primary)] truncate">{displayName}</p>
+                        <p className="text-xs text-[var(--text-muted)] truncate">{user.email}</p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigate("/profile");
+                      }}
+                      className="flex items-center space-x-3.5 w-full px-5 py-3 rounded-2xl text-base font-bold text-[var(--text-primary)] bg-[var(--surface-secondary)] border border-[var(--border)]"
+                    >
+                      <User className="h-5 w-5 text-primary" />
+                      <span>My Profile</span>
+                    </button>
+                    <button
+                      onClick={handleSignOut}
+                      className="flex items-center space-x-3.5 w-full px-5 py-3 rounded-2xl text-base font-bold text-rose-500 bg-rose-500/10 border border-rose-500/20"
+                    >
+                      <LogOut className="h-5 w-5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigate("/login");
+                      }}
+                      className="flex items-center justify-center space-x-2 py-3 rounded-2xl text-sm font-bold text-[var(--text-primary)] bg-[var(--surface-secondary)] border border-[var(--border)]"
+                    >
+                      <LogIn className="h-4 w-4" />
+                      <span>Sign In</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        navigate("/signup");
+                      }}
+                      className="flex items-center justify-center space-x-2 py-3 btn-premium-primary text-sm font-bold"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      <span>Sign Up</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </motion.div>
         )}

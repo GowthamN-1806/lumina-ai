@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   Briefcase, ChevronDown, ChevronUp, AlertCircle, Sparkles, 
   HelpCircle, Lightbulb, MessageSquareCode, RotateCcw
@@ -11,6 +11,9 @@ interface InterviewPrepPanelProps {
   learningGoal: string;
   skillLevel: string;
 }
+
+const getInterviewCacheKey = (goal: string, level: string) =>
+  `lumina_interview_cache_${goal.trim().toLowerCase().replace(/\s+/g, "_")}_${level.trim().toLowerCase()}`;
 
 export default function InterviewPrepPanel({ learningGoal, skillLevel }: InterviewPrepPanelProps) {
   const [loading, setLoading] = useState(false);
@@ -25,25 +28,85 @@ export default function InterviewPrepPanel({ learningGoal, skillLevel }: Intervi
   const [expandedDiff, setExpandedDiff] = useState<"beginner" | "intermediate" | "advanced" | null>("beginner");
   const [expandedQuest, setExpandedQuest] = useState<string | null>(null);
 
-  const fetchInterviewPrep = async () => {
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+
+  const fetchInterviewPrep = async (forceRefresh = false) => {
+    const cacheKey = getInterviewCacheKey(learningGoal, skillLevel);
+
+    if (!forceRefresh) {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && (parsed.beginner || parsed.intermediate || parsed.advanced)) {
+            setPrepData(parsed);
+            setError(null);
+            setLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    } else {
+      try {
+        sessionStorage.removeItem(cacheKey);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (inFlightKeyRef.current === cacheKey && !forceRefresh) return;
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    inFlightKeyRef.current = cacheKey;
+
     setLoading(true);
     setError(null);
     try {
-      const result = await generateInterviewPrep(learningGoal, skillLevel);
+      const result = await generateInterviewPrep(learningGoal, skillLevel, controller.signal);
       setPrepData(result);
+      try {
+        sessionStorage.setItem(cacheKey, JSON.stringify(result));
+      } catch {
+        // Ignore storage quota errors
+      }
     } catch (err: any) {
+      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || controller.signal.aborted) {
+        return;
+      }
       console.error(err);
-      setError(
-        err.response?.data?.error || 
-        "Failed to generate interview questions. Please try again or check your Gemini API configuration."
-      );
+      if (err?.code === "ECONNABORTED") {
+        setError("Interview guide generation timed out. Please try again.");
+      } else {
+        setError(
+          err.response?.data?.error || 
+          "Failed to generate interview questions. Please try again or check your Gemini API configuration."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (inFlightKeyRef.current === cacheKey) {
+        inFlightKeyRef.current = null;
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchInterviewPrep();
+    fetchInterviewPrep(false);
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    };
   }, [learningGoal, skillLevel]);
 
   const toggleDiff = (diff: "beginner" | "intermediate" | "advanced") => {
@@ -151,7 +214,7 @@ export default function InterviewPrepPanel({ learningGoal, skillLevel }: Intervi
 
         {prepData && !loading && (
           <button
-            onClick={fetchInterviewPrep}
+            onClick={() => fetchInterviewPrep(true)}
             className="px-4 py-2 bg-[var(--surface-secondary)] border border-[var(--border)] hover:border-primary/40 rounded-xl text-xs font-bold text-[var(--text-primary)] transition-all flex items-center space-x-1.5 cursor-pointer hover:scale-105 shadow-sm"
           >
             <Sparkles className="h-3.5 w-3.5 text-accent" />
@@ -192,7 +255,7 @@ export default function InterviewPrepPanel({ learningGoal, skillLevel }: Intervi
               <p className="font-bold text-[var(--text-primary)]">Generation Notice</p>
               <p className="text-xs leading-normal opacity-90">{error}</p>
               <button
-                onClick={fetchInterviewPrep}
+                onClick={() => fetchInterviewPrep(true)}
                 className="mt-2 px-3 py-1.5 btn-premium-primary rounded-lg text-xs font-bold cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />

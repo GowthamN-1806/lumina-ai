@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   ClipboardCheck, ChevronLeft, ChevronRight, RotateCcw, CheckCircle2, XCircle, 
   HelpCircle, Sparkles, Award, AlertCircle
@@ -12,6 +12,9 @@ interface QuizPanelProps {
   skillLevel: string;
 }
 
+const getQuizCacheKey = (goal: string, level: string) =>
+  `lumina_quiz_cache_${goal.trim().toLowerCase().replace(/\s+/g, "_")}_${level.trim().toLowerCase()}`;
+
 export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) {
   const [loading, setLoading] = useState(false);
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
@@ -22,7 +25,44 @@ export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) 
   const [selectedAnswers, setSelectedAnswers] = useState<Record<number, string>>({});
   const [isSubmitted, setIsSubmitted] = useState(false);
 
-  const fetchQuiz = async () => {
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+
+  const fetchQuiz = async (forceRefresh = false) => {
+    const cacheKey = getQuizCacheKey(learningGoal, skillLevel);
+
+    if (!forceRefresh) {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached) as QuizQuestion[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setQuestions(parsed);
+            setError(null);
+            setLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Ignore cache parse/storage errors
+      }
+    } else {
+      try {
+        sessionStorage.removeItem(cacheKey);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (inFlightKeyRef.current === cacheKey && !forceRefresh) return;
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    inFlightKeyRef.current = cacheKey;
+
     setLoading(true);
     setError(null);
     setQuestions([]);
@@ -30,25 +70,48 @@ export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) 
     setSelectedAnswers({});
     setIsSubmitted(false);
     try {
-      const result = await generateQuiz(learningGoal, skillLevel);
+      const result = await generateQuiz(learningGoal, skillLevel, controller.signal);
       if (result.questions && result.questions.length > 0) {
         setQuestions(result.questions);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(result.questions));
+        } catch {
+          // Ignore storage quota errors
+        }
       } else {
         throw new Error("No quiz questions generated.");
       }
     } catch (err: any) {
+      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || controller.signal.aborted) {
+        return;
+      }
       console.error(err);
-      setError(
-        err.response?.data?.error || 
-        "Failed to generate quiz questions. Please try again or check your Gemini API configuration."
-      );
+      if (err?.code === "ECONNABORTED") {
+        setError("Quiz generation timed out. Please try again.");
+      } else {
+        setError(
+          err.response?.data?.error || 
+          "Failed to generate quiz questions. Please try again or check your Gemini API configuration."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (inFlightKeyRef.current === cacheKey) {
+        inFlightKeyRef.current = null;
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchQuiz();
+    fetchQuiz(false);
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    };
   }, [learningGoal, skillLevel]);
 
   const handleSelectOption = (option: string) => {
@@ -125,7 +188,7 @@ export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) 
 
         {questions.length > 0 && !loading && (
           <button
-            onClick={fetchQuiz}
+            onClick={() => fetchQuiz(true)}
             className="px-4 py-2 bg-[var(--surface-secondary)] border border-[var(--border)] hover:border-primary/40 rounded-xl text-xs font-bold text-[var(--text-primary)] transition-all flex items-center space-x-1.5 cursor-pointer hover:scale-105 shadow-sm"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -166,7 +229,7 @@ export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) 
               <p className="font-bold text-[var(--text-primary)]">Generation Notice</p>
               <p className="text-xs leading-normal opacity-90">{error}</p>
               <button
-                onClick={fetchQuiz}
+                onClick={() => fetchQuiz(true)}
                 className="mt-2 px-3 py-1.5 btn-premium-primary rounded-lg text-xs font-bold cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
