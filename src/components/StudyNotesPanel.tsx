@@ -1,13 +1,17 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { BookOpen, Copy, Download, RefreshCw, Check, Sparkles, AlertCircle } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import Markdown from "react-markdown";
 import { jsPDF } from "jspdf";
 import { generateStudyNotes } from "../services/api";
+import { recordGeneratedMaterial } from "../services/learningActivityService";
 
 interface StudyNotesPanelProps {
   learningGoal: string;
 }
+
+const getNotesCacheKey = (goal: string) =>
+  `lumina_notes_cache_${goal.trim().toLowerCase().replace(/\s+/g, "_")}`;
 
 export default function StudyNotesPanel({ learningGoal }: StudyNotesPanelProps) {
   const [loading, setLoading] = useState(false);
@@ -16,32 +20,99 @@ export default function StudyNotesPanel({ learningGoal }: StudyNotesPanelProps) 
   const [copied, setCopied] = useState(false);
   const [iteration, setIteration] = useState(1);
 
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+
   const fetchNotes = async (currentIteration = iteration, isRegenerate = false) => {
+    const cacheKey = getNotesCacheKey(learningGoal);
+    const requestKey = `${cacheKey}_${currentIteration}_${isRegenerate}`;
+
+    if (!isRegenerate) {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          setNotes(cached);
+          setError(null);
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (inFlightKeyRef.current === requestKey) return;
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    inFlightKeyRef.current = requestKey;
+
     setLoading(true);
     setError(null);
     try {
-      const result = await generateStudyNotes(learningGoal, {
-        iteration: currentIteration,
-        regenerate: isRegenerate,
-        seed: Date.now()
-      });
-      setNotes(result.notes);
-    } catch (err: any) {
-      console.error(err);
-      setError(
-        err.response?.data?.error || 
-        "Failed to generate study notes. Please try again or check your Gemini API configuration."
+      const result = await generateStudyNotes(
+        learningGoal,
+        {
+          iteration: currentIteration,
+          regenerate: isRegenerate,
+          seed: Date.now()
+        },
+        controller.signal
       );
+      setNotes(result.notes);
+      void recordGeneratedMaterial({
+        topic: learningGoal,
+        materialType: "notes",
+        title: `${learningGoal} Study Notes`,
+      });
+      try {
+        sessionStorage.setItem(cacheKey, result.notes);
+      } catch {
+        // Ignore storage quota errors
+      }
+    } catch (err: any) {
+      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || controller.signal.aborted) {
+        return;
+      }
+      console.error(err);
+      if (err?.code === "ECONNABORTED") {
+        setError("Study notes generation timed out. Please try again.");
+      } else {
+        setError(
+          err.response?.data?.error || 
+          "Failed to generate study notes. Please try again or check your Gemini API configuration."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (inFlightKeyRef.current === requestKey) {
+        inFlightKeyRef.current = null;
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchNotes(1, false);
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    };
   }, [learningGoal]);
 
   const handleRegenerate = () => {
+    if (loading) return;
+    try {
+      sessionStorage.removeItem(getNotesCacheKey(learningGoal));
+    } catch {
+      // Ignore storage errors
+    }
     const nextIteration = iteration + 1;
     setIteration(nextIteration);
     fetchNotes(nextIteration, true);

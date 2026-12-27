@@ -1,26 +1,43 @@
 import fs from "fs";
 import path from "path";
-import coursesData from "../data/courses.json" with { type: "json" };
+import { fileURLToPath } from "url";
 import type { CatalogCourse, Difficulty } from "../types/catalog.js";
 
-let allCourses: CatalogCourse[] = (coursesData.courses || []) as CatalogCourse[];
-let coursesById = new Map<string, CatalogCourse>(
-  allCourses.map((c) => [c.id, c])
-);
+let allCourses: CatalogCourse[] = [];
+let coursesById = new Map<string, CatalogCourse>();
+
+function resolveCatalogCandidates(): string[] {
+  const candidates = [
+    path.join(process.cwd(), "backend", "data", "courses.json"),
+    path.resolve(process.cwd(), "backend/data/courses.json"),
+  ];
+
+  if (typeof __dirname !== "undefined") {
+    candidates.push(
+      path.join(__dirname, "../data/courses.json"),
+      path.join(__dirname, "../../backend/data/courses.json")
+    );
+  } else {
+    try {
+      const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+      candidates.push(
+        path.join(moduleDir, "../data/courses.json"),
+        path.join(moduleDir, "../../backend/data/courses.json")
+      );
+    } catch {
+      // Ignore if import.meta.url is unavailable in the runtime
+    }
+  }
+
+  return candidates;
+}
 
 export function initCatalog(): void {
   try {
     if (allCourses.length === 0) {
-      const candidatePaths = [
-        path.join(process.cwd(), "backend", "data", "courses.json"),
-        path.resolve(process.cwd(), "backend/data/courses.json"),
-        path.join(__dirname, "../data/courses.json"),
-        path.join(__dirname, "../../backend/data/courses.json"),
-      ];
-
       let loadedRaw: string | null = null;
 
-      for (const p of candidatePaths) {
+      for (const p of resolveCatalogCandidates()) {
         if (fs.existsSync(p)) {
           loadedRaw = fs.readFileSync(p, "utf-8");
           break;
@@ -34,7 +51,10 @@ export function initCatalog(): void {
 
         allCourses = data.courses || [];
       } else {
-        allCourses = (coursesData.courses || []) as CatalogCourse[];
+        console.error(
+          "[Catalog] Could not locate backend/data/courses.json in any candidate path"
+        );
+        allCourses = [];
       }
     }
 
@@ -47,11 +67,8 @@ export function initCatalog(): void {
       err.message || err
     );
 
-    allCourses = (coursesData.courses || []) as CatalogCourse[];
-
-    coursesById = new Map(
-      allCourses.map((c) => [c.id, c])
-    );
+    allCourses = [];
+    coursesById = new Map();
   }
 }
 

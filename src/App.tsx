@@ -9,6 +9,13 @@ import Dashboard from "./components/Dashboard";
 import AboutPage from "./components/AboutPage";
 import CourseDetailsPage from "./components/CourseDetailsPage";
 import TutorPage from "./components/TutorPage";
+import LoginPage from "./components/LoginPage";
+import SignupPage from "./components/SignupPage";
+import ForgotPasswordPage from "./components/ForgotPasswordPage";
+import ResetPasswordPage from "./components/ResetPasswordPage";
+import ProfilePage from "./components/ProfilePage";
+import AssessmentCentrePage from "./components/AssessmentCentrePage";
+import { useAuth } from "./context/AuthContext";
 import { RecommendationResponse, Course } from "./types";
 import { Bot } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -19,8 +26,15 @@ export type ThemeMode = "dark" | "light";
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { isPasswordRecovery } = useAuth();
 
   const [activeTab, setActiveTab] = useState<string>("home");
+
+  useEffect(() => {
+    if (isPasswordRecovery && location.pathname !== "/reset-password") {
+      navigate("/reset-password", { replace: true });
+    }
+  }, [isPasswordRecovery, location.pathname, navigate]);
   const [initialGoal, setInitialGoal] = useState<string>("");
   const [currentRecommendation, setCurrentRecommendation] = useState<RecommendationResponse | null>(null);
   const [backSource, setBackSource] = useState<"recommend" | "dashboard">("recommend");
@@ -168,6 +182,9 @@ export default function App() {
 
   const bookmarkIds = bookmarks.map((b) => b.id);
   const isCoursePath = location.pathname.startsWith("/course/");
+  const isAuthPath = ["/login", "/signup", "/forgot-password", "/reset-password"].includes(location.pathname);
+  const isAssessmentsPath = location.pathname === "/assessments";
+  const isSubRoute = isCoursePath || isAuthPath || location.pathname === "/profile" || location.pathname === "/tutor";
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--background)] text-[var(--text-primary)] transition-colors duration-300 relative selection:bg-primary/30 selection:text-white">
@@ -185,9 +202,13 @@ export default function App() {
       {/* Top Navigation */}
       <div className="relative z-40">
         <Navbar 
-          activeTab={isCoursePath ? "" : (currentRecommendation ? "" : activeTab)} 
+          activeTab={isAssessmentsPath ? "assessments" : isSubRoute ? "" : (currentRecommendation ? "" : activeTab)} 
           setActiveTab={(tab) => {
             setCurrentRecommendation(null);
+            if (tab === "assessments") {
+              navigate("/assessments");
+              return;
+            }
             setActiveTab(tab);
             if (location.pathname !== "/") {
               navigate("/");
@@ -201,6 +222,12 @@ export default function App() {
       {/* Main Content Stage */}
       <main className="flex-grow relative z-10">
         <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/assessments" element={<AssessmentCentrePage />} />
           <Route path="/course/:courseId" element={<CourseDetailsPage />} />
           <Route path="/tutor" element={<TutorPage />} />
           <Route path="/*" element={
@@ -275,7 +302,7 @@ export default function App() {
       </div>
 
       {/* Floating AI Assistant Button */}
-      {location.pathname !== "/tutor" && (
+      {location.pathname !== "/tutor" && !isAuthPath && (
         <div className="fixed bottom-6 right-6 z-50 group">
           {/* Tooltip */}
           <span className="absolute right-16 bottom-3 scale-0 transition-all duration-200 rounded-lg bg-[var(--card)] text-[var(--text-primary)] backdrop-blur px-3 py-1.5 text-xs group-hover:scale-100 font-sans shadow-xl border border-[var(--border)] whitespace-nowrap">
