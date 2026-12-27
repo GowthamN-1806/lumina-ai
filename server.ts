@@ -6,6 +6,14 @@ import { initCatalog, getCatalogSize, getCourseById, findSimilarCourses } from "
 import { extractIntentFromForm, extractIntentWithGemini } from "./backend/services/intentService.ts";
 import { recommendCourses, catalogCourseToFrontend } from "./backend/services/recommendationService.ts";
 import { generateMockStudyPlan, generateStudyPlanWithGemini } from "./backend/services/studyPlanService.ts";
+import { createServerAssessment, scoreServerAssessment, AssessmentEngineError } from "./backend/services/assessmentEngine.ts";
+import { getAssessmentSessionStore } from "./backend/services/assessmentSessionStore.ts";
+import {
+  securityHeadersMiddleware,
+  createCorsMiddleware,
+  createRateLimiter,
+  createOptionalAuth,
+} from "./backend/middleware/security.ts";
 
 dotenv.config({
   path: path.resolve(process.cwd(), ".env"),
@@ -1441,8 +1449,52 @@ async function generateMockTutorStream(message: string, context: any, res: any) 
 }
 
 const app = express();
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
+const generalApiLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  keyPrefix: "api",
+  preferUserKey: false,
+});
+
+const aiRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 20,
+  keyPrefix: "ai",
+  preferUserKey: true,
+});
+
+const optionalAuth = createOptionalAuth();
+
+app.use(securityHeadersMiddleware());
+app.use(createCorsMiddleware());
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ limit: "1mb", extended: true }));
+app.use("/api", generalApiLimiter.middleware);
+app.use("/api", optionalAuth);
+app.use(
+  [
+    "/api/notes",
+    "/api/quiz",
+    "/api/interview",
+    "/api/course-notes",
+    "/api/course-quiz",
+    "/api/course-interview",
+    "/api/course-revision",
+    "/api/tutor",
+  ],
+  aiRateLimiter.middleware
+);
+
+app.get("/api/health", (_req, res) => {
+  return res.status(200).json({
+    status: "ok",
+    service: "lumina-ai-backend",
+    timestamp: new Date().toISOString(),
+  });
+});
 
 app.post("/api/recommend", async (req, res) => {
   try {
@@ -1533,6 +1585,63 @@ app.get("/api/catalog/courses/:id/similar", (req, res) => {
   res.json({ courses: similar });
 });
 
+// API: Create unified assessment (answer keys remain server-side)
+app.post("/api/assessments/create", aiRateLimiter.middleware, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? { ...req.body } : {};
+
+    // Never trust a client-supplied userId for authorization
+    if (body.userId && (!req.authUser || req.authUser.id !== body.userId)) {
+      return res.status(req.authUser ? 403 : 401).json({
+        error: "Authenticated user mismatch. Cannot access another student's assessment history.",
+        code: req.authUser ? "CROSS_USER_FORBIDDEN" : "AUTH_REQUIRED",
+      });
+    }
+
+    const aiInstance = getGeminiClient();
+    const session = await createServerAssessment(
+      {
+        ...body,
+        userId: req.authUser?.id,
+      },
+      aiInstance
+    );
+    return res.json(session);
+  } catch (error: any) {
+    if (error instanceof AssessmentEngineError) {
+      console.warn(`[AssessmentEngine] /api/assessments/create rejected (${error.code}):`, error.message);
+      return res.status(error.statusCode).json({
+        error: error.message,
+        code: error.code,
+        details: error.details,
+      });
+    }
+    console.error("[AssessmentEngine] /api/assessments/create failed:", error?.message || error);
+    return res.status(500).json({ error: error?.message || "Failed to create assessment." });
+  }
+});
+
+// API: Authoritatively score assessment submission
+app.post("/api/assessments/submit", async (req, res) => {
+  try {
+    const { assessmentId, attemptId, answers, timeTakenSeconds } = req.body || {};
+    const outcome = await scoreServerAssessment({
+      assessmentId,
+      attemptId,
+      answers,
+      timeTakenSeconds,
+      authenticatedUserId: req.authUser?.id,
+    });
+    if (outcome.error || !outcome.result) {
+      return res.status(outcome.statusCode || 400).json({ error: outcome.error || "Invalid submission." });
+    }
+    return res.json(outcome.result);
+  } catch (error: any) {
+    console.error("[AssessmentEngine] /api/assessments/submit failed:", error?.message || error);
+    return res.status(500).json({ error: error?.message || "Failed to score assessment." });
+  }
+});
+
 // API: Generate Study Notes
 app.post("/api/notes", async (req, res) => {
   try {
@@ -1541,8 +1650,7 @@ app.post("/api/notes", async (req, res) => {
       return res.status(400).json({ error: "Learning goal is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/notes - Gemini API key is missing. Returning high-quality local fallback.");
@@ -1577,7 +1685,7 @@ Format each chapter with:
 
 Return ONLY the Markdown conforming strictly to this format. Do not add conversational wrapper text.`;
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -1633,8 +1741,7 @@ app.post("/api/quiz", async (req, res) => {
       return res.status(400).json({ error: "Learning goal is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/quiz - Gemini API key is missing. Returning high-quality local fallback.");
@@ -1678,7 +1785,7 @@ Return JSON.`;
       required: ["questions"]
     };
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -1741,8 +1848,7 @@ app.post("/api/interview", async (req, res) => {
       return res.status(400).json({ error: "Learning goal is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/interview - Gemini API key is missing. Returning high-quality local fallback.");
@@ -1832,7 +1938,7 @@ Return JSON.`;
       required: ["beginner", "intermediate", "advanced"]
     };
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -1895,8 +2001,7 @@ app.post("/api/course-notes", async (req, res) => {
       return res.status(400).json({ error: "Course name is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/course-notes - Gemini API key is missing. Returning high-quality local fallback.");
@@ -1935,7 +2040,7 @@ Format each chapter with:
 
 Return ONLY the Markdown conforming strictly to this format. Do not add conversational wrapper text.`;
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -1991,8 +2096,7 @@ app.post("/api/course-quiz", async (req, res) => {
       return res.status(400).json({ error: "Course name is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/course-quiz - Gemini API key is missing. Returning high-quality local fallback.");
@@ -2040,7 +2144,7 @@ Return JSON.`;
       required: ["questions"]
     };
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -2103,8 +2207,7 @@ app.post("/api/course-interview", async (req, res) => {
       return res.status(400).json({ error: "Course name is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/course-interview - Gemini API key is missing. Returning high-quality local fallback.");
@@ -2194,7 +2297,7 @@ Return JSON.`;
       required: ["beginner", "intermediate", "advanced"]
     };
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -2257,8 +2360,7 @@ app.post("/api/course-revision", async (req, res) => {
       return res.status(400).json({ error: "Course name is required" });
     }
 
-    const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-    const aiInstance = getGeminiClient(clientApiKey);
+    const aiInstance = getGeminiClient();
 
     if (!aiInstance) {
       console.warn("[DEBUG] /api/course-revision - Gemini API key is missing. Returning high-quality local fallback.");
@@ -2306,7 +2408,7 @@ You must structure the sheet using the following exact headings. Format each sec
 
 Return ONLY the Markdown conforming strictly to this format. Do not add conversational wrapper text.`;
 
-    const modelsToTry = ["gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+    const modelsToTry = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"];
     let lastError: any = null;
     let responseText = "";
 
@@ -2364,12 +2466,10 @@ app.post("/api/tutor", async (req, res) => {
   const course = req.body.course || req.body.context || {};
   const rawHistory = req.body.conversationHistory || req.body.messages || [];
 
-  const clientApiKey = req.headers["x-gemini-api-key"] as string | undefined;
-  const apiKey = clientApiKey || process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY;
 
   // Diagnostic Logs (Step 4)
   console.log(`[AI Tutor] Request received`);
-  console.log(`[AI Tutor] User message: ${message.trim()}`);
   console.log(`[AI Tutor] API key available: ${!!apiKey}`);
 
   if (!apiKey) {
@@ -2381,7 +2481,7 @@ app.post("/api/tutor", async (req, res) => {
     });
   }
 
-  const aiInstance = getGeminiClient(clientApiKey);
+  const aiInstance = getGeminiClient();
   if (!aiInstance) {
     const errMsg = "Gemini API client could not be initialized.";
     console.error(`[AI Tutor] Error: ${errMsg}`);
@@ -2555,6 +2655,9 @@ async function setupServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const HOST = process.env.HOST || "0.0.0.0";
 
+  // Fail fast in production if persistent assessment storage credentials are missing
+  getAssessmentSessionStore();
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -2572,9 +2675,24 @@ async function setupServer() {
     console.log("Serving static files in production mode.");
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`Lumina AI server running at http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Lumina AI server running on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`[Server] Received ${signal}. Shutting down gracefully...`);
+    server.close(() => {
+      console.log("[Server] HTTP server closed cleanly.");
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error("[Server] Forced exit after graceful shutdown timeout.");
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 if (process.env.VERCEL !== "1") {

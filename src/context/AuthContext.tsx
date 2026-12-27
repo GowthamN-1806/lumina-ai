@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import type { Session, User } from "@supabase/supabase-js";
-import { supabase } from "../lib/supabase";
+import {
+  supabase,
+  initialUrlIndicatesRecovery,
+  RECOVERY_STORAGE_KEY,
+} from "../lib/supabase";
 
 export interface StudentProfile {
   id: string;
@@ -94,6 +98,33 @@ function formatAuthError(err: unknown): string {
   return raw;
 }
 
+function readPendingRecoveryFlag(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return (
+      initialUrlIndicatesRecovery ||
+      sessionStorage.getItem(RECOVERY_STORAGE_KEY) === "1" ||
+      window.location.search.includes("type=recovery") ||
+      window.location.hash.includes("type=recovery")
+    );
+  } catch {
+    return initialUrlIndicatesRecovery;
+  }
+}
+
+function setPendingRecoveryFlag(active: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (active) {
+      sessionStorage.setItem(RECOVERY_STORAGE_KEY, "1");
+    } else {
+      sessionStorage.removeItem(RECOVERY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -101,10 +132,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => readPendingRecoveryFlag());
 
   const ensuringProfileForRef = useRef<string | null>(null);
   const loadedProfileUserIdRef = useRef<string | null>(null);
+  const recoveryRef = useRef<boolean>(readPendingRecoveryFlag());
 
   const buildFallbackProfile = useCallback((authUser: User): StudentProfile => {
     return {
@@ -112,8 +144,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       full_name: getUserDisplayName(authUser),
       email: authUser.email ?? null,
       avatar_url: getUserAvatarUrl(authUser),
+      created_at: authUser.created_at,
     };
   }, []);
+
+  const mergeProfileWithAuthUser = useCallback(
+    (row: Partial<StudentProfile>, authUser: User): StudentProfile => {
+      return {
+        id: row.id || authUser.id,
+        full_name: row.full_name ?? getUserDisplayName(authUser),
+        // Always source email from the authenticated Supabase Auth user (profiles table has no email column)
+        email: authUser.email ?? null,
+        avatar_url: row.avatar_url ?? getUserAvatarUrl(authUser),
+        created_at: row.created_at || authUser.created_at,
+        updated_at: row.updated_at,
+      };
+    },
+    []
+  );
 
   const fetchOrCreateProfile = useCallback(
     async (authUser: User, force = false) => {
@@ -125,7 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const { data: existing, error: fetchError } = await supabase
           .from("profiles")
-          .select("id, full_name, email, avatar_url, created_at, updated_at")
+          .select("id, full_name, avatar_url, created_at, updated_at")
           .eq("id", authUser.id)
           .maybeSingle();
 
@@ -137,32 +185,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (existing) {
           loadedProfileUserIdRef.current = authUser.id;
-          setProfile(existing as StudentProfile);
+          setProfile(mergeProfileWithAuthUser(existing as Partial<StudentProfile>, authUser));
           return;
         }
 
-        // Prevent duplicate profiles by upserting on primary key id only when missing
+        // Only insert when no profile row exists (never overwrite existing profile on login/refresh)
         const newProfile = {
           id: authUser.id,
           full_name: getUserDisplayName(authUser),
-          email: authUser.email ?? null,
           avatar_url: getUserAvatarUrl(authUser),
         };
 
-        const { data: upserted, error: upsertError } = await supabase
+        const { data: inserted, error: insertError } = await supabase
           .from("profiles")
-          .upsert(newProfile, { onConflict: "id" })
-          .select("id, full_name, email, avatar_url, created_at, updated_at")
-          .single();
+          .upsert(newProfile, { onConflict: "id", ignoreDuplicates: true })
+          .select("id, full_name, avatar_url, created_at, updated_at")
+          .maybeSingle();
 
-        if (upsertError) {
-          console.warn("[Auth] Could not create profile record:", upsertError.message);
+        if (insertError) {
+          console.warn("[Auth] Could not create profile record:", insertError.message);
           setProfile(buildFallbackProfile(authUser));
           return;
         }
 
         loadedProfileUserIdRef.current = authUser.id;
-        setProfile(upserted as StudentProfile);
+        setProfile(
+          inserted
+            ? mergeProfileWithAuthUser(inserted as Partial<StudentProfile>, authUser)
+            : buildFallbackProfile(authUser)
+        );
       } catch (err) {
         console.warn("[Auth] Unexpected profile error:", err);
         setProfile(buildFallbackProfile(authUser));
@@ -171,16 +222,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoading(false);
       }
     },
-    [buildFallbackProfile]
+    [buildFallbackProfile, mergeProfileWithAuthUser]
   );
 
-  // Clean up implicit-flow OAuth hash fragments so HashRouter stays on valid routes
-  const normalizeHashAfterOAuth = useCallback(() => {
+  // Clean up implicit-flow OAuth/recovery hash fragments so HashRouter stays on the intended route
+  const normalizeHashAfterOAuth = useCallback((forceRecovery?: boolean) => {
     if (typeof window === "undefined") return;
     const hash = window.location.hash;
+    const search = window.location.search;
+    const isRecovery = Boolean(
+      forceRecovery ||
+        recoveryRef.current ||
+        readPendingRecoveryFlag() ||
+        hash.includes("type=recovery") ||
+        search.includes("type=recovery")
+    );
+
+    if (isRecovery) {
+      recoveryRef.current = true;
+      setPendingRecoveryFlag(true);
+      setIsPasswordRecovery(true);
+    }
+
     if (hash && (hash.includes("access_token=") || hash.includes("refresh_token="))) {
-      const isRecovery = hash.includes("type=recovery");
-      window.history.replaceState(null, "", window.location.pathname + window.location.search + (isRecovery ? "#/reset-password" : "#/"));
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search + (isRecovery ? "#/reset-password" : "#/")
+      );
+    } else if (isRecovery && hash !== "#/reset-password") {
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search + "#/reset-password"
+      );
     }
   }, []);
 
@@ -189,8 +264,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const initSession = async () => {
       try {
-        // Detect recovery hash before Supabase clears it
-        if (typeof window !== "undefined" && window.location.hash.includes("type=recovery")) {
+        if (readPendingRecoveryFlag()) {
+          recoveryRef.current = true;
+          setPendingRecoveryFlag(true);
           setIsPasswordRecovery(true);
         }
 
@@ -230,14 +306,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextSession?.user ?? null);
 
       if (event === "PASSWORD_RECOVERY") {
+        recoveryRef.current = true;
+        setPendingRecoveryFlag(true);
         setIsPasswordRecovery(true);
-        if (window.location.hash !== "#/reset-password") {
-          window.location.hash = "#/reset-password";
-        }
+        normalizeHashAfterOAuth(true);
       }
 
       if (event === "SIGNED_OUT") {
         loadedProfileUserIdRef.current = null;
+        recoveryRef.current = false;
+        setPendingRecoveryFlag(false);
         setProfile(null);
         setIsPasswordRecovery(false);
       } else if (nextSession?.user && (event === "SIGNED_IN" || event === "USER_UPDATED")) {
@@ -259,7 +337,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [fetchOrCreateProfile, normalizeHashAfterOAuth]);
 
   const clearError = useCallback(() => setError(null), []);
-  const clearPasswordRecovery = useCallback(() => setIsPasswordRecovery(false), []);
+  const clearPasswordRecovery = useCallback(() => {
+    recoveryRef.current = false;
+    setPendingRecoveryFlag(false);
+    setIsPasswordRecovery(false);
+  }, []);
 
   const signUpWithEmail = useCallback(async (fullName: string, email: string, password: string): Promise<SignUpResult> => {
     setError(null);
@@ -359,6 +441,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       setSession(null);
       setProfile(null);
+      loadedProfileUserIdRef.current = null;
+      recoveryRef.current = false;
+      setPendingRecoveryFlag(false);
       setIsPasswordRecovery(false);
       return { error: null };
     } catch (err) {
@@ -374,7 +459,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(
         email.trim().toLowerCase(),
         {
-          redirectTo: `${window.location.origin}/#/reset-password`,
+          redirectTo: `${window.location.origin}/?type=recovery#/reset-password`,
         }
       );
 
@@ -405,6 +490,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: message };
       }
 
+      recoveryRef.current = false;
+      setPendingRecoveryFlag(false);
       setIsPasswordRecovery(false);
       return { error: null };
     } catch (err) {
@@ -428,23 +515,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setError(null);
       setProfileLoading(true);
       try {
-        const payload = {
-          id: user.id,
-          email: user.email ?? null,
-          full_name: updates.full_name !== undefined ? updates.full_name.trim() : profile?.full_name ?? getUserDisplayName(user),
-          avatar_url: updates.avatar_url !== undefined ? updates.avatar_url : profile?.avatar_url ?? null,
-        };
+        const updateFields: Record<string, string | null> = {};
+        if (updates.full_name !== undefined) {
+          updateFields.full_name = updates.full_name.trim();
+        }
+        if (updates.avatar_url !== undefined) {
+          updateFields.avatar_url = updates.avatar_url;
+        }
 
-        const { data, error: updateError } = await supabase
+        // Attempt direct update scoped to the authenticated user (never writes email to profiles)
+        const { data: updatedRow, error: updateError } = await supabase
           .from("profiles")
-          .upsert(payload, { onConflict: "id" })
-          .select("id, full_name, email, avatar_url, created_at, updated_at")
-          .single();
+          .update(updateFields)
+          .eq("id", user.id)
+          .select("id, full_name, avatar_url, created_at, updated_at")
+          .maybeSingle();
 
         if (updateError) {
           const message = formatAuthError(updateError);
           setError(message);
           return { error: message };
+        }
+
+        let finalRow = updatedRow as Partial<StudentProfile> | null;
+
+        // If the profile row did not exist yet, insert it with the authenticated user's id
+        if (!finalRow) {
+          const insertPayload = {
+            id: user.id,
+            full_name:
+              updates.full_name !== undefined
+                ? updates.full_name.trim()
+                : profile?.full_name ?? getUserDisplayName(user),
+            avatar_url:
+              updates.avatar_url !== undefined
+                ? updates.avatar_url
+                : profile?.avatar_url ?? getUserAvatarUrl(user),
+          };
+
+          const { data: insertedRow, error: insertError } = await supabase
+            .from("profiles")
+            .insert(insertPayload)
+            .select("id, full_name, avatar_url, created_at, updated_at")
+            .single();
+
+          if (insertError) {
+            const message = formatAuthError(insertError);
+            setError(message);
+            return { error: message };
+          }
+          finalRow = insertedRow as Partial<StudentProfile>;
         }
 
         // Keep auth metadata in sync for display name
@@ -454,7 +574,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
         }
 
-        setProfile(data as StudentProfile);
+        loadedProfileUserIdRef.current = user.id;
+        setProfile(mergeProfileWithAuthUser(finalRow, user));
         return { error: null };
       } catch (err) {
         const message = formatAuthError(err);
@@ -464,7 +585,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoading(false);
       }
     },
-    [user, profile]
+    [user, profile, mergeProfileWithAuthUser]
   );
 
   const value = useMemo<AuthContextValue>(

@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { generateInterviewPrep } from "../services/api";
+import { recordGeneratedMaterial } from "../services/learningActivityService";
 import { InterviewQuestion } from "../types";
 
 interface InterviewPrepPanelProps {
@@ -71,6 +72,11 @@ export default function InterviewPrepPanel({ learningGoal, skillLevel }: Intervi
     try {
       const result = await generateInterviewPrep(learningGoal, skillLevel, controller.signal);
       setPrepData(result);
+      void recordGeneratedMaterial({
+        topic: learningGoal,
+        materialType: "interview_prep",
+        title: `${learningGoal} Interview Prep`,
+      });
       try {
         sessionStorage.setItem(cacheKey, JSON.stringify(result));
       } catch {

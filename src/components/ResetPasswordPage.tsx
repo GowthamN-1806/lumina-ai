@@ -6,7 +6,7 @@ import { useAuth } from "../context/AuthContext";
 
 export default function ResetPasswordPage() {
   const navigate = useNavigate();
-  const { user, session, loading, updatePassword } = useAuth();
+  const { user, session, loading, updatePassword, signOut } = useAuth();
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -61,15 +61,27 @@ export default function ResetPasswordPage() {
             <CheckCircle2 className="h-7 w-7" />
           </div>
           <p className="text-sm text-[var(--text-secondary)]">
-            You can now continue learning with your updated password.
+            Your password is updated. Sign in with your new password or continue to Lumina AI.
           </p>
-          <button
-            type="button"
-            onClick={() => navigate("/")}
-            className="w-full py-3 btn-premium-primary text-sm font-bold"
-          >
-            Continue to Lumina AI
-          </button>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                navigate("/login", { replace: true });
+              }}
+              className="w-full py-3.5 btn-premium-primary text-sm font-bold"
+            >
+              Return to Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/", { replace: true })}
+              className="w-full py-3 btn-premium-secondary text-sm font-semibold"
+            >
+              Continue to Lumina AI
+            </button>
+          </div>
         </div>
       </AuthLayout>
     );

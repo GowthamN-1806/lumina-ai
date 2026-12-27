@@ -1,4 +1,5 @@
 import axios from "axios";
+import { supabase } from "../lib/supabase";
 import { 
   RecommendationQuery, 
   RecommendationResponse, 
@@ -8,15 +9,31 @@ import {
   Course,
 } from "../types";
 
-function getHeaders(): Record<string, string> {
-  return {
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+
+export function resolveApiUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
+
+export async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Guest request continues without Authorization header
+  }
+  return headers;
 }
 
 export async function getRecommendations(query: RecommendationQuery, signal?: AbortSignal): Promise<RecommendationResponse> {
-  const response = await axios.post<RecommendationResponse>("/api/recommend", query, {
-    headers: getHeaders(),
+  const response = await axios.post<RecommendationResponse>(resolveApiUrl("/api/recommend"), query, {
+    headers: await getAuthHeaders(),
     timeout: 30000, // 30 seconds Axios client-side timeout
     signal,
   });
@@ -24,16 +41,16 @@ export async function getRecommendations(query: RecommendationQuery, signal?: Ab
 }
 
 export async function getCourseById(courseId: string): Promise<Course> {
-  const response = await axios.get<Course>(`/api/catalog/courses/${courseId}`, {
-    headers: getHeaders(),
+  const response = await axios.get<Course>(resolveApiUrl(`/api/catalog/courses/${courseId}`), {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
 
 export async function getSimilarCourses(courseId: string, limit = 8): Promise<Course[]> {
   const response = await axios.get<{ courses: Course[] }>(
-    `/api/catalog/courses/${courseId}/similar?limit=${limit}`,
-    { headers: getHeaders() }
+    resolveApiUrl(`/api/catalog/courses/${courseId}/similar?limit=${limit}`),
+    { headers: await getAuthHeaders() }
   );
   return response.data.courses;
 }
@@ -49,11 +66,11 @@ export async function generateStudyNotes(
   options?: StudyNotesRequestOptions,
   signal?: AbortSignal
 ): Promise<StudyNotesResponse> {
-  const response = await axios.post<StudyNotesResponse>("/api/notes", { 
+  const response = await axios.post<StudyNotesResponse>(resolveApiUrl("/api/notes"), { 
     learningGoal,
     ...options
   }, {
-    headers: getHeaders(),
+    headers: await getAuthHeaders(),
     timeout: 60000,
     signal,
   });
@@ -65,8 +82,8 @@ export async function generateQuiz(
   skillLevel: string,
   signal?: AbortSignal
 ): Promise<QuizResponse> {
-  const response = await axios.post<QuizResponse>("/api/quiz", { learningGoal, skillLevel }, {
-    headers: getHeaders(),
+  const response = await axios.post<QuizResponse>(resolveApiUrl("/api/quiz"), { learningGoal, skillLevel }, {
+    headers: await getAuthHeaders(),
     timeout: 60000,
     signal,
   });
@@ -78,8 +95,8 @@ export async function generateInterviewPrep(
   skillLevel: string,
   signal?: AbortSignal
 ): Promise<InterviewResponse> {
-  const response = await axios.post<InterviewResponse>("/api/interview", { learningGoal, skillLevel }, {
-    headers: getHeaders(),
+  const response = await axios.post<InterviewResponse>(resolveApiUrl("/api/interview"), { learningGoal, skillLevel }, {
+    headers: await getAuthHeaders(),
     timeout: 60000,
     signal,
   });
@@ -103,22 +120,22 @@ export interface CourseQuizRequest extends CourseNotesRequest {
 }
 
 export async function generateCourseNotes(req: CourseNotesRequest): Promise<StudyNotesResponse> {
-  const response = await axios.post<StudyNotesResponse>("/api/course-notes", req, {
-    headers: getHeaders(),
+  const response = await axios.post<StudyNotesResponse>(resolveApiUrl("/api/course-notes"), req, {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
 
 export async function generateCourseQuiz(req: CourseQuizRequest): Promise<QuizResponse> {
-  const response = await axios.post<QuizResponse>("/api/course-quiz", req, {
-    headers: getHeaders(),
+  const response = await axios.post<QuizResponse>(resolveApiUrl("/api/course-quiz"), req, {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
 
 export async function generateCourseInterview(req: CourseNotesRequest): Promise<InterviewResponse> {
-  const response = await axios.post<InterviewResponse>("/api/course-interview", req, {
-    headers: getHeaders(),
+  const response = await axios.post<InterviewResponse>(resolveApiUrl("/api/course-interview"), req, {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
@@ -128,8 +145,8 @@ export interface CourseRevisionResponse {
 }
 
 export async function generateCourseRevision(req: CourseNotesRequest): Promise<CourseRevisionResponse> {
-  const response = await axios.post<CourseRevisionResponse>("/api/course-revision", req, {
-    headers: getHeaders(),
+  const response = await axios.post<CourseRevisionResponse>(resolveApiUrl("/api/course-revision"), req, {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
@@ -164,8 +181,8 @@ export interface TutorResponse {
 }
 
 export async function askTutor(req: TutorRequest): Promise<TutorResponse> {
-  const response = await axios.post<TutorResponse>("/api/tutor", req, {
-    headers: getHeaders(),
+  const response = await axios.post<TutorResponse>(resolveApiUrl("/api/tutor"), req, {
+    headers: await getAuthHeaders(),
   });
   return response.data;
 }
@@ -177,12 +194,15 @@ export function askTutorStream(
   onError: (err: any) => void,
   signal?: AbortSignal
 ): void {
-  fetch("/api/tutor", {
-    method: "POST",
-    headers: getHeaders(),
-    body: JSON.stringify(req),
-    signal,
-  })
+  void getAuthHeaders()
+    .then((headers) =>
+      fetch(resolveApiUrl("/api/tutor"), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(req),
+        signal,
+      })
+    )
     .then(async (response) => {
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -242,6 +262,3 @@ export function askTutorStream(
       onError(err);
     });
 }
-
-
-

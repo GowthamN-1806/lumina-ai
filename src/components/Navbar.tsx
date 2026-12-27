@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Menu, X, Sun, Moon, GraduationCap, LayoutDashboard, Compass as CompassIcon, Info,
-  LogIn, UserPlus, User, LogOut, ChevronDown
+  LogIn, UserPlus, User, LogOut, ChevronDown, ClipboardCheck
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useAuth } from "../context/AuthContext";
@@ -56,6 +56,7 @@ export default function Navbar({ activeTab, setActiveTab, darkMode, toggleDarkMo
   const navItems = [
     { id: "home", label: "Home", icon: GraduationCap },
     { id: "recommend", label: "Recommend", icon: CompassIcon },
+    { id: "assessments", label: "Assessments", icon: ClipboardCheck },
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "about", label: "About", icon: Info },
   ];

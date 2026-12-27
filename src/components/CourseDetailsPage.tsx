@@ -17,6 +17,11 @@ import {
   getCourseById,
   getSimilarCourses,
 } from "../services/api";
+import {
+  recordCourseActivity,
+  recordGeneratedMaterial,
+  recordQuizAttempt,
+} from "../services/learningActivityService";
 import { Course, RecommendationResponse, QuizQuestion, InterviewQuestion } from "../types";
 
 // Helper function for skill list based on course name or keywords
@@ -184,6 +189,12 @@ export default function CourseDetailsPage() {
 
   useEffect(() => {
     if (!courseId || !course) return;
+    void recordCourseActivity({
+      courseId: course.id,
+      courseName: course.name,
+      platform: course.platform,
+      activityType: "course_viewed",
+    });
     setSimilarLoading(true);
     getSimilarCourses(courseId, 8)
       .then((courses) => setSimilarCourses(courses))
@@ -344,6 +355,12 @@ export default function CourseDetailsPage() {
       });
       setGeneratedNotes(notesResult.notes);
       sessionStorage.setItem(`edu_notes_${courseId}`, notesResult.notes);
+      void recordGeneratedMaterial({
+        topic: course.name,
+        courseId: course.id,
+        materialType: "notes",
+        title: `${course.name} Study Notes`,
+      });
       setTimeout(() => {
         const el = document.getElementById("active-tool-display");
         if (el) {
@@ -416,6 +433,12 @@ export default function CourseDetailsPage() {
       });
       setGeneratedInterview(interviewResult);
       sessionStorage.setItem(`edu_interview_${courseId}`, JSON.stringify(interviewResult));
+      void recordGeneratedMaterial({
+        topic: course.name,
+        courseId: course.id,
+        materialType: "interview_prep",
+        title: `${course.name} Interview Prep`,
+      });
       setTimeout(() => {
         const el = document.getElementById("active-tool-display");
         if (el) {
@@ -448,6 +471,12 @@ export default function CourseDetailsPage() {
       });
       setGeneratedRevision(revisionResult.revision);
       sessionStorage.setItem(`edu_revision_${courseId}`, revisionResult.revision);
+      void recordGeneratedMaterial({
+        topic: course.name,
+        courseId: course.id,
+        materialType: "revision",
+        title: `${course.name} Revision Sheet`,
+      });
       setTimeout(() => {
         const el = document.getElementById("active-tool-display");
         if (el) {
@@ -1350,7 +1379,47 @@ export default function CourseDetailsPage() {
                         {!quizSubmitted ? (
                           <button
                             disabled={answeredCount < currentQuizQuestions.length}
-                            onClick={() => setQuizSubmitted(true)}
+                            onClick={async () => {
+                              setQuizSubmitted(true);
+                              if (!course || currentQuizQuestions.length === 0) return;
+                              const answerSnapshot = currentQuizQuestions.map((q, idx) => {
+                                const selected = selectedAnswers[idx] ?? null;
+                                const isCorrect = Boolean(
+                                  selected &&
+                                    q.correctAnswer &&
+                                    selected.trim().toLowerCase() === q.correctAnswer.trim().toLowerCase()
+                                );
+                                return {
+                                  questionId: `course-${course.id}-q${idx + 1}`,
+                                  questionText: q.question,
+                                  selectedAnswer: selected,
+                                  correctAnswer: q.correctAnswer,
+                                  isCorrect,
+                                };
+                              });
+                              const result = await recordQuizAttempt({
+                                topic: course.name,
+                                courseId: course.id,
+                                subject: course.name,
+                                assessmentType: "course_quiz",
+                                questionSource: "gemini",
+                                skillLevel: recommendation?.skillLevel || course.difficulty,
+                                score: quizCorrectCount,
+                                correctAnswers: quizCorrectCount,
+                                incorrectAnswers: currentQuizQuestions.length - quizCorrectCount,
+                                totalQuestions: currentQuizQuestions.length,
+                                answers: answerSnapshot,
+                              });
+                              if (result.primarySaved && !result.skipped) {
+                                if (result.secondaryErrors.length > 0) {
+                                  showToast(`Quiz score (${quizScorePercent}%) saved. Supplementary activity sync had an issue.`);
+                                } else {
+                                  showToast(`Quiz score (${quizScorePercent}%) saved to your Learning Analytics!`);
+                                }
+                              } else if (!result.skipped && result.primaryError) {
+                                showToast("Assessment failed to save to cloud analytics.");
+                              }
+                            }}
                             className="px-7 py-2.5 btn-premium-primary rounded-xl text-xs sm:text-sm font-bold transition-all border border-transparent disabled:opacity-50 disabled:cursor-not-allowed hover:scale-105 shadow-md"
                           >
                             Submit Quiz

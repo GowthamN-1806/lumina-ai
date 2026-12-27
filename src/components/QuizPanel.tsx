@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { generateQuiz } from "../services/api";
+import { recordQuizAttempt } from "../services/learningActivityService";
 import { QuizQuestion } from "../types";
 
 interface QuizPanelProps {
@@ -136,6 +137,43 @@ export default function QuizPanel({ learningGoal, skillLevel }: QuizPanelProps) 
 
   const handleSubmit = () => {
     setIsSubmitted(true);
+    const total = questions.length;
+    const score = questions.reduce((acc, q, idx) => {
+      const userAns = selectedAnswers[idx];
+      if (userAns && q.correctAnswer && userAns.trim().toLowerCase() === q.correctAnswer.trim().toLowerCase()) {
+        return acc + 1;
+      }
+      return acc;
+    }, 0);
+    if (total > 0) {
+      const answersSnapshot = questions.map((q, idx) => {
+        const selected = selectedAnswers[idx] ?? null;
+        const isCorrect = Boolean(
+          selected &&
+            q.correctAnswer &&
+            selected.trim().toLowerCase() === q.correctAnswer.trim().toLowerCase()
+        );
+        return {
+          questionId: `quiz-q${idx + 1}`,
+          questionText: q.question,
+          selectedAnswer: selected,
+          correctAnswer: q.correctAnswer,
+          isCorrect,
+        };
+      });
+      void recordQuizAttempt({
+        topic: learningGoal,
+        subject: learningGoal,
+        assessmentType: "course_quiz",
+        questionSource: "gemini",
+        skillLevel,
+        score,
+        correctAnswers: score,
+        incorrectAnswers: total - score,
+        totalQuestions: total,
+        answers: answersSnapshot,
+      });
+    }
   };
 
   const handleRetake = () => {

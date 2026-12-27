@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "motion/react";
 import Markdown from "react-markdown";
 import { jsPDF } from "jspdf";
 import { generateStudyNotes } from "../services/api";
+import { recordGeneratedMaterial } from "../services/learningActivityService";
 
 interface StudyNotesPanelProps {
   learningGoal: string;
@@ -62,6 +63,11 @@ export default function StudyNotesPanel({ learningGoal }: StudyNotesPanelProps) 
         controller.signal
       );
       setNotes(result.notes);
+      void recordGeneratedMaterial({
+        topic: learningGoal,
+        materialType: "notes",
+        title: `${learningGoal} Study Notes`,
+      });
       try {
         sessionStorage.setItem(cacheKey, result.notes);
       } catch {

@@ -51,6 +51,25 @@ if (supabaseAnonKey.startsWith("sb_secret_")) {
 
 const supabaseUrl = parsedUrl.origin;
 
+// Capture password recovery indicators synchronously BEFORE createClient() processes/clears URL tokens.
+const initialSearch = typeof window !== "undefined" ? window.location.search : "";
+const initialHash = typeof window !== "undefined" ? window.location.hash : "";
+
+export const RECOVERY_STORAGE_KEY = "lumina_pending_recovery";
+
+export const initialUrlIndicatesRecovery =
+  initialSearch.includes("type=recovery") ||
+  initialHash.includes("type=recovery") ||
+  initialHash.includes("reset-password");
+
+if (typeof window !== "undefined" && initialUrlIndicatesRecovery) {
+  try {
+    sessionStorage.setItem(RECOVERY_STORAGE_KEY, "1");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
